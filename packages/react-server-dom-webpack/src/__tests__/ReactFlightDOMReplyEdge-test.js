@@ -402,6 +402,40 @@ describe('ReactFlightDOMReplyEdge', () => {
     }
   });
 
+  it('does not leak the rejection of an overridden form action', async () => {
+    const ServerModule = serverExports({
+      first: function () {},
+      second: function () {
+        return 'second';
+      },
+    });
+    const body = new FormData();
+    body.append('$ACTION_REF_1', '');
+    body.append(
+      '$ACTION_1:0',
+      JSON.stringify({id: ServerModule.first.$$id, bound: {}}),
+    );
+    body.append('$ACTION_ID_' + ServerModule.second.$$id, '');
+
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      jest.useRealTimers();
+      const action = await ReactServerDOMServer.decodeAction(
+        body,
+        webpackServerMap,
+      );
+      expect(action()).toBe('second');
+      // Wait a macrotask so Node has a chance to report unhandled rejections.
+      await new Promise(r => setTimeout(r, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      jest.useFakeTimers();
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('rejects once when several references of a model are never resolved', async () => {
     let resolveGate;
     const gate = new Promise(r => (resolveGate = r));
