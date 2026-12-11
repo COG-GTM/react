@@ -104,10 +104,10 @@ export function resolveServerReference<T>(
     typeof id !== 'string' ||
     !hasOwnProperty.call(bundlerConfig, id)
   ) {
+    // Don't stringify a non-string id. It could be a large nested object.
     throw new Error(
       'Could not find the module "' +
-        // eslint-disable-next-line react-internal/safe-string-coercion
-        String(id) +
+        (typeof id === 'string' ? id : typeof id) +
         '" in the React Server Manifest. ' +
         'This is probably a bug in the React Server Components bundler.',
     );
