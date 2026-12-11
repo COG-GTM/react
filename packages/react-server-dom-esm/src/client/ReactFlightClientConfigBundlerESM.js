@@ -62,6 +62,10 @@ export function resolveClientReference<T>(
   };
 }
 
+// Matches "." and ".." path segments, backslashes, and percent-encoded dots,
+// slashes and backslashes, any of which can resolve outside the hosted root.
+const unsafePathPattern = /(?:^|[/\\])\.\.?(?:[/\\]|$)|\\|%(?:2e|2f|5c)/i;
+
 export function resolveServerReference<T>(
   config: ServerManifest,
   id: ServerReferenceId,
@@ -70,7 +74,31 @@ export function resolveServerReference<T>(
   const idx = id.lastIndexOf('#');
   const exportName = id.slice(idx + 1);
   const fullURL = id.slice(0, idx);
-  if (!fullURL.startsWith(baseURL)) {
+  // Treat the root as a directory so that siblings sharing its prefix, such
+  // as "/app/src-secret" for a root of "/app/src", are not considered inside.
+  const rootURL = baseURL.endsWith('/') ? baseURL : baseURL + '/';
+  // Only the path decides which file is loaded; a query or fragment is kept
+  // as registered by the loader.
+  const suffixIdx = fullURL.search(/[?#]/);
+  const pathURL = suffixIdx === -1 ? fullURL : fullURL.slice(0, suffixIdx);
+  let isWithinRoot =
+    idx !== -1 &&
+    fullURL.startsWith(rootURL) &&
+    !unsafePathPattern.test(pathURL);
+  if (isWithinRoot) {
+    // import() resolves the specifier as a URL, so the canonical form must
+    // also stay within the canonical root.
+    try {
+      const canonicalRoot = new URL(rootURL, 'file:///').href;
+      const canonicalURL = new URL(fullURL, 'file:///').href;
+      isWithinRoot =
+        canonicalURL.length > canonicalRoot.length &&
+        canonicalURL.startsWith(canonicalRoot);
+    } catch (x) {
+      isWithinRoot = false;
+    }
+  }
+  if (!isWithinRoot) {
     throw new Error(
       'Attempted to load a Server Reference outside the hosted root.',
     );
