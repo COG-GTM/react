@@ -184,11 +184,28 @@ export type Response = {
   _temporaryReferences: void | TemporaryReferenceSet,
 };
 
-export function validateBoundArguments(bound: mixed): void {
+export function resolveBoundArguments(
+  bound: mixed,
+): null | Promise<Array<any>> {
+  if (bound === null) {
+    return null;
+  }
   // $FlowFixMe[incompatible-type]
-  if (bound !== null && !(bound instanceof Chunk)) {
+  if (!(bound instanceof Chunk)) {
     throw new Error('Invalid reference.');
   }
+  const chunk: SomeChunk<mixed> = (bound: any);
+  // Check the resolved value before handing it to a native promise, which
+  // would otherwise call a decoded `then` function.
+  return new Promise((resolve, reject) => {
+    chunk.then(value => {
+      if (isArray(value)) {
+        resolve((value: any));
+      } else {
+        reject(new Error('Invalid reference.'));
+      }
+    }, reject);
+  });
 }
 
 export function getRoot<T>(response: Response): Thenable<T> {
@@ -368,11 +385,11 @@ function loadServerReference<T>(
   // We expect most servers to not really need this because you'd just have all
   // the relevant modules already loaded but it allows for lazy loading of code
   // if needed.
-  validateBoundArguments(bound);
+  const boundPromise = resolveBoundArguments(bound);
   const preloadPromise = preloadModule(serverReference);
   let promise: Promise<T>;
-  if (bound) {
-    promise = Promise.all([(bound: any), preloadPromise]).then(
+  if (boundPromise) {
+    promise = Promise.all([boundPromise, preloadPromise]).then(
       ([args]: Array<any>) => bindArgs(requireModule(serverReference), args),
     );
   } else {
@@ -611,6 +628,11 @@ function createModelResolver<T>(
     } catch (error) {
       if (chunk.status === PENDING || chunk.status === BLOCKED) {
         triggerErrorOnChunk(chunk, error);
+      } else if (chunk.status === INITIALIZED) {
+        // A self-reference resolves after its chunk has already initialized.
+        const erroredChunk: ErroredChunk<T> = (chunk: any);
+        erroredChunk.status = ERRORED;
+        erroredChunk.reason = error;
       }
       return;
     }
@@ -638,7 +660,11 @@ function createModelResolver<T>(
 }
 
 function createModelReject<T>(chunk: SomeChunk<T>): (error: mixed) => void {
-  return (error: mixed) => triggerErrorOnChunk(chunk, error);
+  return (error: mixed) => {
+    if (chunk.status === PENDING || chunk.status === BLOCKED) {
+      triggerErrorOnChunk(chunk, error);
+    }
+  };
 }
 
 function getOutlinedModel<T>(

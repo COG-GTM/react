@@ -24,7 +24,7 @@ import {
   createResponse,
   close,
   getRoot,
-  validateBoundArguments,
+  resolveBoundArguments,
 } from './ReactFlightReplyServer';
 
 type ServerReferenceId = any;
@@ -40,13 +40,13 @@ function loadServerReference<T>(
 ): Promise<T> {
   const serverReference: ServerReference<T> =
     resolveServerReference<$FlowFixMe>(bundlerConfig, id);
-  validateBoundArguments(bound);
+  const boundPromise = resolveBoundArguments(bound);
   // We expect most servers to not really need this because you'd just have all
   // the relevant modules already loaded but it allows for lazy loading of code
   // if needed.
   const preloadPromise = preloadModule(serverReference);
-  if (bound) {
-    return Promise.all([(bound: any), preloadPromise]).then(
+  if (boundPromise) {
+    return Promise.all([boundPromise, preloadPromise]).then(
       ([args]: Array<any>) => bindArgs(requireModule(serverReference), args),
     );
   } else if (preloadPromise) {
@@ -160,12 +160,13 @@ export function decodeFormState<S>(
     return Promise.resolve(null);
   }
   const referenceId = metaData.id;
+  let boundPromise;
   try {
-    validateBoundArguments(metaData.bound);
+    boundPromise = resolveBoundArguments(metaData.bound);
   } catch (error) {
     return Promise.reject(error);
   }
-  return Promise.resolve(metaData.bound).then(bound => {
+  return Promise.resolve(boundPromise).then(bound => {
     if (bound === null) {
       // Should be unreachable because form state actions are always bound to the
       // state argument.

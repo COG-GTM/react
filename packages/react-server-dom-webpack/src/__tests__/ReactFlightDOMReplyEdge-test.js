@@ -309,6 +309,45 @@ describe('ReactFlightDOMReplyEdge', () => {
     expect(Array.from(await decoded.b)).toEqual(Array.from(buffer));
   });
 
+  it('rejects once when several references of a model are never resolved', async () => {
+    let resolveGate;
+    const gate = new Promise(r => (resolveGate = r));
+    const iterable = {
+      async *[Symbol.asyncIterator]() {
+        yield ['0', '{"a":"$1","b":"$2"}'];
+        await gate;
+      },
+    };
+
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const root = ReactServerDOMServer.decodeReplyFromAsyncIterable(
+        iterable,
+        webpackServerMap,
+      );
+      let error;
+      root.then(
+        () => {},
+        x => {
+          error = x;
+        },
+      );
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+      }
+      resolveGate();
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+      }
+      expect(error.message).toBe('Connection closed.');
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('can pass a registered server reference', async () => {
     function greet(name) {
       return 'hi, ' + name;

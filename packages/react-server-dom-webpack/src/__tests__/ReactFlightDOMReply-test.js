@@ -736,6 +736,42 @@ describe('ReactFlightDOMReply', () => {
     ).rejects.toThrow('Invalid reference.');
   });
 
+  it('rejects an invalid path in a self-reference', async () => {
+    await expect(
+      ReactServerDOMServer.decodeReply(
+        '{"a":{},"b":"$0:a:constructor"}',
+        webpackServerMap,
+      ),
+    ).rejects.toThrow('Invalid reference.');
+  });
+
+  it('rejects bound arguments that do not resolve to an array', async () => {
+    let called = false;
+    const ServerModule = serverExports({
+      action: function (...args) {
+        return args;
+      },
+      other: function () {
+        called = true;
+      },
+    });
+    const body = new FormData();
+    body.append('0', '"$F1"');
+    body.append(
+      '1',
+      JSON.stringify({id: ServerModule.action.$$id, bound: '$@2'}),
+    );
+    body.append('2', '{"then":"$F3"}');
+    body.append(
+      '3',
+      JSON.stringify({id: ServerModule.other.$$id, bound: null}),
+    );
+    await expect(
+      ReactServerDOMServer.decodeReply(body, webpackServerMap),
+    ).rejects.toThrow('Invalid reference.');
+    expect(called).toBe(false);
+  });
+
   it('can still pass a bound server reference as a reply', async () => {
     const ServerModule = serverExports({
       action: function (...args) {
