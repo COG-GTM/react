@@ -309,6 +309,31 @@ describe('ReactFlightDOMReplyEdge', () => {
     expect(Array.from(await decoded.b)).toEqual(Array.from(buffer));
   });
 
+  it('does not leak a bound argument rejection when preloading throws', async () => {
+    webpackServerMap.broken = {id: 'broken', chunks: undefined, name: ''};
+    const body = new FormData();
+    body.append('0', '"$F1"');
+    body.append('1', JSON.stringify({id: 'broken', bound: '$@2'}));
+    body.append('2', '{}');
+
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      jest.useRealTimers();
+      await expect(
+        ReactServerDOMServer.decodeReply(body, webpackServerMap),
+      ).rejects.toThrow(TypeError);
+      // Wait a macrotask so Node has a chance to report unhandled rejections.
+      await new Promise(r => setTimeout(r, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      jest.useFakeTimers();
+      process.off('unhandledRejection', onUnhandled);
+      delete webpackServerMap.broken;
+    }
+  });
+
   it('rejects once when several references of a model are never resolved', async () => {
     let resolveGate;
     const gate = new Promise(r => (resolveGate = r));
@@ -334,16 +359,15 @@ describe('ReactFlightDOMReplyEdge', () => {
           error = x;
         },
       );
-      for (let i = 0; i < 10; i++) {
-        await Promise.resolve();
-      }
+      jest.useRealTimers();
+      await new Promise(r => setTimeout(r, 0));
       resolveGate();
-      for (let i = 0; i < 10; i++) {
-        await Promise.resolve();
-      }
+      // Wait a macrotask so Node has a chance to report unhandled rejections.
+      await new Promise(r => setTimeout(r, 0));
       expect(error.message).toBe('Connection closed.');
       expect(unhandled).toEqual([]);
     } finally {
+      jest.useFakeTimers();
       process.off('unhandledRejection', onUnhandled);
     }
   });
