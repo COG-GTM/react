@@ -80,12 +80,13 @@ describe('ReactFlightESMServerReference', () => {
     ).toThrow('Attempted to load a Server Reference outside the hosted root.');
   });
 
-  it('does not reject ids inside the root', () => {
+  const inRootIds = [
+    moduleRoot + '/server/ReactFlightDOMServerNode.js#x',
+    moduleRoot + '/server/ReactFlightDOMServerNode.js?v=a%2Fb#x',
+  ];
+  it.each(inRootIds)('does not reject ids inside the root: %s', id => {
     const body = new FormData();
-    body.append(
-      '$ACTION_ID_' + moduleRoot + '/server/ReactFlightDOMServerNode.js#x',
-      '',
-    );
+    body.append('$ACTION_ID_' + id, '');
     let error = null;
     try {
       const action = ReactServerDOMServer.decodeAction(body, moduleRoot);
