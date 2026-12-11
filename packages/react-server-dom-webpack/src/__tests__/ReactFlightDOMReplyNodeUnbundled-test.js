@@ -46,7 +46,7 @@ describe('ReactFlightDOMReplyNodeUnbundled', () => {
       error = x;
     }
     if (error !== null) {
-      expect(error.message).not.toContain('React Server Manifest');
+      expect(error.message).toContain('dynamic import callback');
     }
   }
 
@@ -84,6 +84,21 @@ describe('ReactFlightDOMReplyNodeUnbundled', () => {
       (async () => ReactServerDOMServer.decodeAction(body, serverManifest))(),
     ).rejects.toThrow(
       'Could not find the module "node:child_process#execSync" in the React Server Manifest.',
+    );
+  });
+
+  it('rejects a non-string $ACTION_REF_ id without stringifying it', async () => {
+    const body = new FormData();
+    body.append('$ACTION_REF_1', '');
+    body.append(
+      '$ACTION_1:0',
+      JSON.stringify({id: ['node:child_process#execSync'], bound: null}),
+    );
+
+    await expect(
+      (async () => ReactServerDOMServer.decodeAction(body, serverManifest))(),
+    ).rejects.toThrow(
+      'Could not find the module "object" in the React Server Manifest.',
     );
   });
 
