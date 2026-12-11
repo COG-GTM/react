@@ -649,11 +649,21 @@ function createModelResolver<T>(
         return;
       }
       const resolveListeners = chunk.value;
+      const rejectListeners = chunk.reason;
       const initializedChunk: InitializedChunk<T> = (chunk: any);
       initializedChunk.status = INITIALIZED;
       initializedChunk.value = blocked.value;
       if (resolveListeners !== null) {
-        wakeChunk(resolveListeners, blocked.value);
+        for (let i = 0; i < resolveListeners.length; i++) {
+          resolveListeners[i](blocked.value);
+          // A self-reference that fails its path check errors the chunk.
+          if ((chunk: SomeChunk<T>).status === ERRORED) {
+            if (rejectListeners !== null) {
+              wakeChunk(rejectListeners, (chunk: any).reason);
+            }
+            return;
+          }
+        }
       }
     }
   };
