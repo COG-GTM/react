@@ -199,31 +199,61 @@ app.get('/', async function (req, res) {
   }
 });
 
+let serverManifestPromise = null;
+// The unbundled build only loads Server References listed in a manifest.
+// Build it from the "use server" modules of the app.
+function getServerManifest() {
+  if (serverManifestPromise === null) {
+    serverManifestPromise = import('../src/actions.js').then(actions => {
+      const manifest = {};
+      Object.keys(actions).forEach(exportName => {
+        const action = actions[exportName];
+        if (
+          typeof action !== 'function' ||
+          action.$$typeof !== Symbol.for('react.server.reference')
+        ) {
+          return;
+        }
+        const id = action.$$id;
+        const idx = id.lastIndexOf('#');
+        manifest[id] = {
+          specifier: id.slice(0, idx),
+          name: id.slice(idx + 1),
+        };
+      });
+      return manifest;
+    });
+  }
+  return serverManifestPromise;
+}
+
 app.post('/', bodyParser.text(), async function (req, res) {
   const noCache = req.headers['cache-control'] === 'no-cache';
   const {decodeReply, decodeReplyFromBusboy, decodeAction, decodeFormState} =
     await import('react-server-dom-webpack/server');
+  const serverManifest = await getServerManifest();
   const serverReference = req.get('rsc-action');
   if (serverReference) {
     // This is the client-side case
-    const [filepath, name] = serverReference.split('#');
-    const action = (await import(filepath))[name];
-    // Validate that this is actually a function we intended to expose and
-    // not the client trying to invoke arbitrary functions. In a real app,
-    // you'd have a manifest verifying this before even importing it.
-    if (action.$$typeof !== Symbol.for('react.server.reference')) {
+    // Only invoke functions we intended to expose, never import whatever
+    // module the client names.
+    if (
+      !Object.prototype.hasOwnProperty.call(serverManifest, serverReference)
+    ) {
       throw new Error('Invalid action');
     }
+    const {specifier, name} = serverManifest[serverReference];
+    const action = (await import(specifier))[name];
 
     let args;
     if (req.is('multipart/form-data')) {
       // Use busboy to streamingly parse the reply from form-data.
       const bb = busboy({headers: req.headers});
-      const reply = decodeReplyFromBusboy(bb);
+      const reply = decodeReplyFromBusboy(bb, serverManifest);
       req.pipe(bb);
       args = await reply;
     } else {
-      args = await decodeReply(req.body);
+      args = await decodeReply(req.body, serverManifest);
     }
     const result = action.apply(null, args);
     try {
@@ -244,11 +274,11 @@ app.post('/', bodyParser.text(), async function (req, res) {
       duplex: 'half',
     });
     const formData = await fakeRequest.formData();
-    const action = await decodeAction(formData);
+    const action = await decodeAction(formData, serverManifest);
     try {
       // Wait for any mutations
       const result = await action();
-      const formState = decodeFormState(result, formData);
+      const formState = decodeFormState(result, formData, serverManifest);
       renderApp(res, null, formState, noCache, undefined);
     } catch (x) {
       const {setServerState} = await import('../src/ServerState.js');
