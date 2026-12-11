@@ -240,20 +240,26 @@ app.post('/', bodyParser.text(), async function (req, res) {
     if (
       !Object.prototype.hasOwnProperty.call(serverManifest, serverReference)
     ) {
-      throw new Error('Invalid action');
+      res.status(400).send('Invalid action');
+      return;
     }
     const {specifier, name} = serverManifest[serverReference];
     const action = (await import(specifier))[name];
 
     let args;
-    if (req.is('multipart/form-data')) {
-      // Use busboy to streamingly parse the reply from form-data.
-      const bb = busboy({headers: req.headers});
-      const reply = decodeReplyFromBusboy(bb, serverManifest);
-      req.pipe(bb);
-      args = await reply;
-    } else {
-      args = await decodeReply(req.body, serverManifest);
+    try {
+      if (req.is('multipart/form-data')) {
+        // Use busboy to streamingly parse the reply from form-data.
+        const bb = busboy({headers: req.headers});
+        const reply = decodeReplyFromBusboy(bb, serverManifest);
+        req.pipe(bb);
+        args = await reply;
+      } else {
+        args = await decodeReply(req.body, serverManifest);
+      }
+    } catch (x) {
+      res.status(400).send('Invalid action arguments');
+      return;
     }
     const result = action.apply(null, args);
     try {
@@ -274,7 +280,13 @@ app.post('/', bodyParser.text(), async function (req, res) {
       duplex: 'half',
     });
     const formData = await fakeRequest.formData();
-    const action = await decodeAction(formData, serverManifest);
+    let action;
+    try {
+      action = await decodeAction(formData, serverManifest);
+    } catch (x) {
+      res.status(400).send('Invalid action');
+      return;
+    }
     try {
       // Wait for any mutations
       const result = await action();
