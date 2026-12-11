@@ -160,13 +160,7 @@ export function decodeFormState<S>(
     return Promise.resolve(null);
   }
   const referenceId = metaData.id;
-  let boundPromise;
-  try {
-    boundPromise = resolveBoundArguments(metaData.bound);
-  } catch (error) {
-    return Promise.reject(error);
-  }
-  return Promise.resolve(boundPromise).then(bound => {
+  return Promise.resolve(resolveBoundArguments(metaData.bound)).then(bound => {
     if (bound === null) {
       // Should be unreachable because form state actions are always bound to the
       // state argument.

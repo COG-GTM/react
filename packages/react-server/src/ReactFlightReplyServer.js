@@ -192,7 +192,7 @@ export function resolveBoundArguments(
   }
   // $FlowFixMe[incompatible-type]
   if (!(bound instanceof Chunk)) {
-    throw new Error('Invalid reference.');
+    return Promise.reject(new Error('Invalid reference.'));
   }
   const chunk: SomeChunk<mixed> = (bound: any);
   // Check the resolved value before handing it to a native promise, which
