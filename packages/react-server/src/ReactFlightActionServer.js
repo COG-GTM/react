@@ -40,11 +40,11 @@ function loadServerReference<T>(
 ): Promise<T> {
   const serverReference: ServerReference<T> =
     resolveServerReference<$FlowFixMe>(bundlerConfig, id);
-  const boundPromise = resolveBoundArguments(bound);
   // We expect most servers to not really need this because you'd just have all
   // the relevant modules already loaded but it allows for lazy loading of code
   // if needed.
   const preloadPromise = preloadModule(serverReference);
+  const boundPromise = resolveBoundArguments(bound);
   if (boundPromise) {
     return Promise.all([boundPromise, preloadPromise]).then(
       ([args]: Array<any>) => bindArgs(requireModule(serverReference), args),

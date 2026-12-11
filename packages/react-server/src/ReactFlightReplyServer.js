@@ -385,8 +385,8 @@ function loadServerReference<T>(
   // We expect most servers to not really need this because you'd just have all
   // the relevant modules already loaded but it allows for lazy loading of code
   // if needed.
-  const boundPromise = resolveBoundArguments(bound);
   const preloadPromise = preloadModule(serverReference);
+  const boundPromise = resolveBoundArguments(bound);
   let promise: Promise<T>;
   if (boundPromise) {
     promise = Promise.all([boundPromise, preloadPromise]).then(
