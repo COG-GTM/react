@@ -17,7 +17,7 @@ global.ReadableStream =
 global.TextEncoder = require('util').TextEncoder;
 global.TextDecoder = require('util').TextDecoder;
 
-// let serverExports;
+let serverExports;
 let webpackServerMap;
 let React;
 let ReactServerDOMServer;
@@ -39,7 +39,7 @@ describe('ReactFlightDOMReply', () => {
       require('react-server-dom-webpack/server.browser'),
     );
     const WebpackMock = require('./utils/WebpackMock');
-    // serverExports = WebpackMock.serverExports;
+    serverExports = WebpackMock.serverExports;
     webpackServerMap = WebpackMock.webpackServerMap;
     React = require('react');
     ReactServerDOMServer = require('react-server-dom-webpack/server.browser');
@@ -648,6 +648,145 @@ describe('ReactFlightDOMReply', () => {
     const body = await ReactServerDOMClient.encodeReply({prop: cyclic});
     const root = await ReactServerDOMServer.decodeReply(body, webpackServerMap);
     expect(root.prop.obj).toBe(root.prop);
+  });
+
+  it('does not let a reply forge an internal chunk to run arbitrary code', async () => {
+    delete globalThis.__pwned;
+    const body = new FormData();
+    body.append(
+      '0',
+      JSON.stringify({
+        then: '$1:__proto__:then',
+        status: 'resolved_model',
+        reason: -1,
+        value: '{"then":"$B1"}',
+        _response: {
+          _prefix: 'globalThis.__pwned=1;',
+          _formData: {get: '$1:constructor:constructor'},
+        },
+      }),
+    );
+    body.append('1', '"$@0"');
+
+    let error;
+    Promise.resolve(
+      ReactServerDOMServer.decodeReply(body, webpackServerMap),
+    ).then(
+      () => {},
+      x => {
+        error = x;
+      },
+    );
+    // Let any queued thenable jobs run before checking the side effect.
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+    expect(globalThis.__pwned).toBe(undefined);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe('Invalid reference.');
+  });
+
+  it('rejects references to prototype properties of decoded values', async () => {
+    const paths = ['__proto__', 'constructor', 'toString'];
+    for (let i = 0; i < paths.length; i++) {
+      const path = paths[i];
+      const body = new FormData();
+      body.append('0', JSON.stringify({value: '$1:a:' + path}));
+      body.append('1', JSON.stringify({a: {}}));
+      await expect(
+        ReactServerDOMServer.decodeReply(body, webpackServerMap),
+      ).rejects.toThrow('Invalid reference.');
+    }
+  });
+
+  it('rejects references that walk into internal chunks', async () => {
+    const body = new FormData();
+    body.append('0', JSON.stringify({value: '$1:_response'}));
+    body.append('1', '"$@2"');
+    body.append('2', '{}');
+    await expect(
+      ReactServerDOMServer.decodeReply(body, webpackServerMap),
+    ).rejects.toThrow('Invalid reference.');
+  });
+
+  it('does not let a __proto__ key replace the prototype of a decoded object', async () => {
+    const root = await ReactServerDOMServer.decodeReply(
+      '{"__proto__":{"polluted":true}}',
+      webpackServerMap,
+    );
+    expect(Object.getPrototypeOf(root)).toBe(Object.prototype);
+    expect(root.polluted).toBe(undefined);
+    expect(Object.prototype.hasOwnProperty.call(root, '__proto__')).toBe(false);
+  });
+
+  it('rejects bound arguments that are not a promise from the reply', async () => {
+    const ServerModule = serverExports({
+      action: function (...args) {
+        return args;
+      },
+    });
+    const body = new FormData();
+    body.append('0', '"$F1"');
+    body.append(
+      '1',
+      JSON.stringify({id: ServerModule.action.$$id, bound: ['a', 'b']}),
+    );
+    await expect(
+      ReactServerDOMServer.decodeReply(body, webpackServerMap),
+    ).rejects.toThrow('Invalid reference.');
+  });
+
+  it('rejects an invalid path in a self-reference', async () => {
+    await expect(
+      ReactServerDOMServer.decodeReply(
+        '{"a":{},"b":"$0:a:constructor"}',
+        webpackServerMap,
+      ),
+    ).rejects.toThrow('Invalid reference.');
+  });
+
+  it('rejects bound arguments that do not resolve to an array', async () => {
+    let called = false;
+    const ServerModule = serverExports({
+      action: function (...args) {
+        return args;
+      },
+      other: function () {
+        called = true;
+      },
+    });
+    const body = new FormData();
+    body.append('0', '"$F1"');
+    body.append(
+      '1',
+      JSON.stringify({id: ServerModule.action.$$id, bound: '$@2'}),
+    );
+    body.append('2', '{"then":"$F3"}');
+    body.append(
+      '3',
+      JSON.stringify({id: ServerModule.other.$$id, bound: null}),
+    );
+    await expect(
+      ReactServerDOMServer.decodeReply(body, webpackServerMap),
+    ).rejects.toThrow('Invalid reference.');
+    expect(called).toBe(false);
+  });
+
+  it('can still pass a bound server reference as a reply', async () => {
+    const ServerModule = serverExports({
+      action: function (...args) {
+        return args.join(',');
+      },
+    });
+    const body = new FormData();
+    body.append('0', '"$F1"');
+    body.append(
+      '1',
+      JSON.stringify({id: ServerModule.action.$$id, bound: '$@2'}),
+    );
+    body.append('2', '["a","b"]');
+    const fn = await ReactServerDOMServer.decodeReply(body, webpackServerMap);
+    expect(fn('c')).toBe('a,b,c');
   });
 
   it('can abort an unresolved model and get the partial result', async () => {

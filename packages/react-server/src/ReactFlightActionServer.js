@@ -20,7 +20,12 @@ import {
   requireModule,
 } from 'react-client/src/ReactFlightClientConfig';
 
-import {createResponse, close, getRoot} from './ReactFlightReplyServer';
+import {
+  createResponse,
+  close,
+  getRoot,
+  resolveBoundArguments,
+} from './ReactFlightReplyServer';
 
 type ServerReferenceId = any;
 
@@ -39,8 +44,9 @@ function loadServerReference<T>(
   // the relevant modules already loaded but it allows for lazy loading of code
   // if needed.
   const preloadPromise = preloadModule(serverReference);
-  if (bound) {
-    return Promise.all([(bound: any), preloadPromise]).then(
+  const boundPromise = resolveBoundArguments(bound);
+  if (boundPromise) {
+    return Promise.all([boundPromise, preloadPromise]).then(
       ([args]: Array<any>) => bindArgs(requireModule(serverReference), args),
     );
   } else if (preloadPromise) {
@@ -99,6 +105,13 @@ export function decodeAction<T>(
     }
     // Later actions may override earlier actions if a button is used to override the default
     // form action.
+    if (action !== null) {
+      // An overridden action is never awaited, so ignore its rejection.
+      action.then(
+        () => {},
+        () => {},
+      );
+    }
     if (key.startsWith('$ACTION_REF_')) {
       const formFieldPrefix = '$ACTION_' + key.slice(12) + ':';
       const metaData = decodeBoundActionMetaData(
@@ -154,7 +167,7 @@ export function decodeFormState<S>(
     return Promise.resolve(null);
   }
   const referenceId = metaData.id;
-  return Promise.resolve(metaData.bound).then(bound => {
+  return Promise.resolve(resolveBoundArguments(metaData.bound)).then(bound => {
     if (bound === null) {
       // Should be unreachable because form state actions are always bound to the
       // state argument.

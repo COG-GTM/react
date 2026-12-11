@@ -33,6 +33,8 @@ import {
 import {ASYNC_ITERATOR} from 'shared/ReactSymbols';
 
 import hasOwnProperty from 'shared/hasOwnProperty';
+import isArray from 'shared/isArray';
+import getPrototypeOf from 'shared/getPrototypeOf';
 
 interface FlightStreamController {
   enqueueModel(json: string): void;
@@ -114,6 +116,8 @@ type SomeChunk<T> =
   | InitializedChunk<T>
   | ErroredChunk<T>;
 
+const ObjectPrototype = Object.prototype;
+
 // $FlowFixMe[missing-this-annot]
 function Chunk(status: any, value: any, reason: any, response: Response) {
   this.status = status;
@@ -128,7 +132,13 @@ Chunk.prototype.then = function <T>(
   this: SomeChunk<T>,
   resolve: (value: T) => mixed,
   reject: (reason: mixed) => mixed,
-) {
+): void {
+  // $FlowFixMe[incompatible-type]
+  if (!(this instanceof Chunk)) {
+    // Never treat an arbitrary thenable that borrowed this method as one of
+    // our internal chunks since its fields would be fully attacker controlled.
+    throw new Error('Invalid reference.');
+  }
   const chunk: SomeChunk<T> = this;
   // If we have resolved content, we try to initialize it first which
   // might put us back into one of the other states.
@@ -173,6 +183,30 @@ export type Response = {
   _closedReason: mixed,
   _temporaryReferences: void | TemporaryReferenceSet,
 };
+
+export function resolveBoundArguments(
+  bound: mixed,
+): null | Promise<Array<any>> {
+  if (bound === null) {
+    return null;
+  }
+  // $FlowFixMe[incompatible-type]
+  if (!(bound instanceof Chunk)) {
+    return Promise.reject(new Error('Invalid reference.'));
+  }
+  const chunk: SomeChunk<mixed> = (bound: any);
+  // Check the resolved value before handing it to a native promise, which
+  // would otherwise call a decoded `then` function.
+  return new Promise((resolve, reject) => {
+    chunk.then(value => {
+      if (isArray(value)) {
+        resolve((value: any));
+      } else {
+        reject(new Error('Invalid reference.'));
+      }
+    }, reject);
+  });
+}
 
 export function getRoot<T>(response: Response): Thenable<T> {
   const chunk = getChunk(response, 0);
@@ -352,9 +386,10 @@ function loadServerReference<T>(
   // the relevant modules already loaded but it allows for lazy loading of code
   // if needed.
   const preloadPromise = preloadModule(serverReference);
+  const boundPromise = resolveBoundArguments(bound);
   let promise: Promise<T>;
-  if (bound) {
-    promise = Promise.all([(bound: any), preloadPromise]).then(
+  if (boundPromise) {
+    promise = Promise.all([boundPromise, preloadPromise]).then(
       ([args]: Array<any>) => bindArgs(requireModule(serverReference), args),
     );
   } else {
@@ -416,6 +451,12 @@ function reviveModel(
     } else {
       for (const key in value) {
         if (hasOwnProperty.call(value, key)) {
+          if (key === '__proto__') {
+            // Assigning to this key would replace the object's prototype.
+            // $FlowFixMe[cannot-write]
+            delete value[key];
+            continue;
+          }
           const childRef =
             reference !== undefined && key.indexOf(':') === -1
               ? reference + ':' + key
@@ -437,6 +478,27 @@ function reviveModel(
         }
       }
     }
+  }
+  return value;
+}
+
+function resolveModelPath(value: any, path: Array<string>): any {
+  for (let i = 1; i < path.length; i++) {
+    const name = path[i];
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      (!isArray(value) &&
+        getPrototypeOf(value) !== ObjectPrototype &&
+        getPrototypeOf(value) !== null) ||
+      !hasOwnProperty.call(value, name) ||
+      name === '__proto__'
+    ) {
+      // References may only point at own properties of plain objects and
+      // arrays that were decoded from the reply itself.
+      throw new Error('Invalid reference.');
+    }
+    value = value[name];
   }
   return value;
 }
@@ -561,10 +623,19 @@ function createModelResolver<T>(
     };
   }
   return value => {
-    for (let i = 1; i < path.length; i++) {
-      value = value[path[i]];
+    try {
+      parentObject[key] = map(response, resolveModelPath(value, path));
+    } catch (error) {
+      if (chunk.status === PENDING || chunk.status === BLOCKED) {
+        triggerErrorOnChunk(chunk, error);
+      } else if (chunk.status === INITIALIZED) {
+        // A self-reference resolves after its chunk has already initialized.
+        const erroredChunk: ErroredChunk<T> = (chunk: any);
+        erroredChunk.status = ERRORED;
+        erroredChunk.reason = error;
+      }
+      return;
     }
-    parentObject[key] = map(response, value);
 
     // If this is the root object for a model reference, where `blocked.value`
     // is a stale `null`, the resolved value can be used directly.
@@ -578,18 +649,32 @@ function createModelResolver<T>(
         return;
       }
       const resolveListeners = chunk.value;
+      const rejectListeners = chunk.reason;
       const initializedChunk: InitializedChunk<T> = (chunk: any);
       initializedChunk.status = INITIALIZED;
       initializedChunk.value = blocked.value;
       if (resolveListeners !== null) {
-        wakeChunk(resolveListeners, blocked.value);
+        for (let i = 0; i < resolveListeners.length; i++) {
+          resolveListeners[i](blocked.value);
+          // A self-reference that fails its path check errors the chunk.
+          if ((chunk: SomeChunk<T>).status === ERRORED) {
+            if (rejectListeners !== null) {
+              wakeChunk(rejectListeners, (chunk: any).reason);
+            }
+            return;
+          }
+        }
       }
     }
   };
 }
 
 function createModelReject<T>(chunk: SomeChunk<T>): (error: mixed) => void {
-  return (error: mixed) => triggerErrorOnChunk(chunk, error);
+  return (error: mixed) => {
+    if (chunk.status === PENDING || chunk.status === BLOCKED) {
+      triggerErrorOnChunk(chunk, error);
+    }
+  };
 }
 
 function getOutlinedModel<T>(
@@ -610,11 +695,7 @@ function getOutlinedModel<T>(
   // The status might have changed after initialization.
   switch (chunk.status) {
     case INITIALIZED:
-      let value = chunk.value;
-      for (let i = 1; i < path.length; i++) {
-        value = value[path[i]];
-      }
-      return map(response, value);
+      return map(response, resolveModelPath(chunk.value, path));
     case PENDING:
     case BLOCKED:
     case CYCLIC:

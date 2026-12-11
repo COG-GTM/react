@@ -309,6 +309,171 @@ describe('ReactFlightDOMReplyEdge', () => {
     expect(Array.from(await decoded.b)).toEqual(Array.from(buffer));
   });
 
+  it('does not leak a bound argument rejection when preloading throws', async () => {
+    webpackServerMap.broken = {id: 'broken', chunks: undefined, name: ''};
+    const body = new FormData();
+    body.append('0', '"$F1"');
+    body.append('1', JSON.stringify({id: 'broken', bound: '$@2'}));
+    body.append('2', '{}');
+
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      jest.useRealTimers();
+      await expect(
+        ReactServerDOMServer.decodeReply(body, webpackServerMap),
+      ).rejects.toThrow(TypeError);
+      // Wait a macrotask so Node has a chance to report unhandled rejections.
+      await new Promise(r => setTimeout(r, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      jest.useFakeTimers();
+      process.off('unhandledRejection', onUnhandled);
+      delete webpackServerMap.broken;
+    }
+  });
+
+  it('does not leak a preload rejection when bound arguments are invalid', async () => {
+    webpackServerMap.lazy = {
+      id: 'lazy',
+      chunks: ['lazy-chunk', 'lazy-chunk.js'],
+      name: '',
+    };
+    const chunkLoad = global.__webpack_chunk_load__;
+    global.__webpack_chunk_load__ = () =>
+      Promise.reject(new Error('Chunk load failed.'));
+    const body = new FormData();
+    body.append('0', '"$F1"');
+    body.append('1', JSON.stringify({id: 'lazy', bound: {}}));
+
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      jest.useRealTimers();
+      await expect(
+        ReactServerDOMServer.decodeReply(body, webpackServerMap),
+      ).rejects.toThrow('Invalid reference.');
+      // Wait a macrotask so Node has a chance to report unhandled rejections.
+      await new Promise(r => setTimeout(r, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      jest.useFakeTimers();
+      process.off('unhandledRejection', onUnhandled);
+      global.__webpack_chunk_load__ = chunkLoad;
+      delete webpackServerMap.lazy;
+    }
+  });
+
+  it('rejects an invalid self-reference once a pending reference resolves', async () => {
+    let resolveGate;
+    const gate = new Promise(r => (resolveGate = r));
+    const iterable = {
+      async *[Symbol.asyncIterator]() {
+        yield ['0', '{"x":"$1","a":{},"b":"$0:a:constructor"}'];
+        await gate;
+        yield ['1', '"hi"'];
+      },
+    };
+    jest.useRealTimers();
+    try {
+      const root = ReactServerDOMServer.decodeReplyFromAsyncIterable(
+        iterable,
+        webpackServerMap,
+      );
+      let value;
+      let error;
+      root.then(
+        v => {
+          value = v;
+        },
+        x => {
+          error = x;
+        },
+      );
+      await new Promise(r => setTimeout(r, 0));
+      resolveGate();
+      await new Promise(r => setTimeout(r, 0));
+      expect(value).toBe(undefined);
+      expect(error.message).toBe('Invalid reference.');
+    } finally {
+      jest.useFakeTimers();
+    }
+  });
+
+  it('does not leak the rejection of an overridden form action', async () => {
+    const ServerModule = serverExports({
+      first: function () {},
+      second: function () {
+        return 'second';
+      },
+    });
+    const body = new FormData();
+    body.append('$ACTION_REF_1', '');
+    body.append(
+      '$ACTION_1:0',
+      JSON.stringify({id: ServerModule.first.$$id, bound: {}}),
+    );
+    body.append('$ACTION_ID_' + ServerModule.second.$$id, '');
+
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      jest.useRealTimers();
+      const action = await ReactServerDOMServer.decodeAction(
+        body,
+        webpackServerMap,
+      );
+      expect(action()).toBe('second');
+      // Wait a macrotask so Node has a chance to report unhandled rejections.
+      await new Promise(r => setTimeout(r, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      jest.useFakeTimers();
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('rejects once when several references of a model are never resolved', async () => {
+    let resolveGate;
+    const gate = new Promise(r => (resolveGate = r));
+    const iterable = {
+      async *[Symbol.asyncIterator]() {
+        yield ['0', '{"a":"$1","b":"$2"}'];
+        await gate;
+      },
+    };
+
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const root = ReactServerDOMServer.decodeReplyFromAsyncIterable(
+        iterable,
+        webpackServerMap,
+      );
+      let error;
+      root.then(
+        () => {},
+        x => {
+          error = x;
+        },
+      );
+      jest.useRealTimers();
+      await new Promise(r => setTimeout(r, 0));
+      resolveGate();
+      // Wait a macrotask so Node has a chance to report unhandled rejections.
+      await new Promise(r => setTimeout(r, 0));
+      expect(error.message).toBe('Connection closed.');
+      expect(unhandled).toEqual([]);
+    } finally {
+      jest.useFakeTimers();
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('can pass a registered server reference', async () => {
     function greet(name) {
       return 'hi, ' + name;
