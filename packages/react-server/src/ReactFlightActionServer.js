@@ -20,7 +20,12 @@ import {
   requireModule,
 } from 'react-client/src/ReactFlightClientConfig';
 
-import {createResponse, close, getRoot} from './ReactFlightReplyServer';
+import {
+  createResponse,
+  close,
+  getRoot,
+  validateBoundArguments,
+} from './ReactFlightReplyServer';
 
 type ServerReferenceId = any;
 
@@ -35,6 +40,7 @@ function loadServerReference<T>(
 ): Promise<T> {
   const serverReference: ServerReference<T> =
     resolveServerReference<$FlowFixMe>(bundlerConfig, id);
+  validateBoundArguments(bound);
   // We expect most servers to not really need this because you'd just have all
   // the relevant modules already loaded but it allows for lazy loading of code
   // if needed.
@@ -154,6 +160,11 @@ export function decodeFormState<S>(
     return Promise.resolve(null);
   }
   const referenceId = metaData.id;
+  try {
+    validateBoundArguments(metaData.bound);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   return Promise.resolve(metaData.bound).then(bound => {
     if (bound === null) {
       // Should be unreachable because form state actions are always bound to the
