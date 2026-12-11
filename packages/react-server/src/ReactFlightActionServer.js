@@ -105,6 +105,13 @@ export function decodeAction<T>(
     }
     // Later actions may override earlier actions if a button is used to override the default
     // form action.
+    if (action !== null) {
+      // An overridden action is never awaited, so ignore its rejection.
+      action.then(
+        () => {},
+        () => {},
+      );
+    }
     if (key.startsWith('$ACTION_REF_')) {
       const formFieldPrefix = '$ACTION_' + key.slice(12) + ':';
       const metaData = decodeBoundActionMetaData(
