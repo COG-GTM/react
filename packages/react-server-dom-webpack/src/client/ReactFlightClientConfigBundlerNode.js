@@ -23,6 +23,7 @@ import {
   isAsyncImport,
 } from '../shared/ReactFlightImportMetadata';
 import {prepareDestinationWithChunks} from 'react-client/src/ReactFlightClientConfig';
+import hasOwnProperty from 'shared/hasOwnProperty';
 
 export type ServerConsumerModuleMap = {
   [clientId: string]: {
@@ -30,7 +31,12 @@ export type ServerConsumerModuleMap = {
   },
 };
 
-export type ServerManifest = void;
+export type ServerManifest = {
+  [id: string]: {
+    specifier: string,
+    name: string,
+  },
+};
 
 export type ServerReferenceId = string;
 
@@ -91,10 +97,26 @@ export function resolveServerReference<T>(
   bundlerConfig: ServerManifest,
   id: ServerReferenceId,
 ): ClientReference<T> {
-  const idx = id.lastIndexOf('#');
-  const specifier = id.slice(0, idx);
-  const name = id.slice(idx + 1);
-  return {specifier, name};
+  // Only ids registered in the Server Manifest may be loaded. The id comes from
+  // the client so it must never be passed to import() directly.
+  if (
+    bundlerConfig == null ||
+    typeof id !== 'string' ||
+    !hasOwnProperty.call(bundlerConfig, id)
+  ) {
+    // Don't stringify a non-string id. It could be a large nested object.
+    throw new Error(
+      'Could not find the module "' +
+        (typeof id === 'string' ? id : typeof id) +
+        '" in the React Server Manifest. ' +
+        'This is probably a bug in the React Server Components bundler.',
+    );
+  }
+  const resolvedModuleData = bundlerConfig[id];
+  return {
+    specifier: resolvedModuleData.specifier,
+    name: resolvedModuleData.name,
+  };
 }
 
 const asyncModuleCache: Map<string, Thenable<any>> = new Map();
